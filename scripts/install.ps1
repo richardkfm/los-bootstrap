@@ -86,7 +86,7 @@ if (Get-Command winget -ErrorAction SilentlyContinue) {
 Write-Log "detected package manager: $PM"
 
 Write-Log "los-bootstrap installer plan"
-Write-Host "    1. install Python via $PM (skipped if already present)"
+Write-Host "    1. find a usable Python >= 3.10, or install one via $PM"
 Write-Host "    2. install android-platform-tools via $PM (provides adb)"
 Write-Host "    3. pipx ensurepath"
 Write-Host "    4. pipx install `"los-bootstrap[wizard]`""
@@ -101,31 +101,113 @@ if ($DryRun) {
 
 Confirm-Or-Exit "proceed?"
 
-switch ($PM) {
-    'winget' {
-        # --silent + --accept-* avoids interactive prompts; --exact pins the id.
-        # Python.Python.3.12 is the LTS-ish current line; bump as needed.
-        if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
-            Invoke-Step "winget install --id Python.Python.3.12 -e --accept-package-agreements --accept-source-agreements --silent" -OkExitCodes $WingetOkExitCodes
-        } else {
-            Write-Log "python already on PATH, skipping install"
-        }
-        Invoke-Step "winget install --id Google.PlatformTools -e --accept-package-agreements --accept-source-agreements --silent" -OkExitCodes $WingetOkExitCodes
-    }
-    'scoop' {
-        if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
-            Invoke-Step "scoop install python"
-        } else {
-            Write-Log "python already on PATH, skipping install"
-        }
-        Invoke-Step "scoop install adb"
+# Locating Python. A bare `python` on PATH is not trustworthy on Windows: it
+# may be the Microsoft Store placeholder in WindowsApps (prints "Python was
+# not found" and exits 9009) or another tool's virtualenv without pip.
+# Each candidate is run once to confirm it is a real, non-venv Python >= 3.10
+# that has pip.
+$PythonCheck = 'import sys; sys.exit(0 if sys.version_info >= (3, 10) and sys.prefix == sys.base_prefix else 1)'
+
+function New-PythonCandidate {
+    param([string]$Exe, [string[]]$PreArgs = @())
+    [pscustomobject]@{ Exe = $Exe; PreArgs = $PreArgs }
+}
+
+function Format-Python {
+    param($Candidate)
+    (@($Candidate.Exe) + $Candidate.PreArgs) -join ' '
+}
+
+function Test-UsablePython {
+    param($Candidate)
+    # Windows PowerShell 5.1 turns redirected native stderr into errors, which
+    # 'Stop' would make terminating. A failed probe just means "not usable".
+    $ErrorActionPreference = 'Continue'
+    $pre = $Candidate.PreArgs
+    try {
+        & $Candidate.Exe @pre -c $PythonCheck *> $null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        & $Candidate.Exe @pre -m pip --version *> $null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
     }
 }
 
+function Find-Python {
+    $candidates = New-Object System.Collections.Generic.List[object]
+    if (Get-Command py -CommandType Application -ErrorAction SilentlyContinue) {
+        $candidates.Add((New-PythonCandidate 'py' @('-3')))
+    }
+    foreach ($cmd in @(Get-Command python -All -CommandType Application -ErrorAction SilentlyContinue)) {
+        $candidates.Add((New-PythonCandidate $cmd.Source))
+    }
+    # Fresh installs are not on this session's PATH yet; look where winget
+    # (user and machine scope) and scoop put them.
+    foreach ($root in @((Join-Path $env:LOCALAPPDATA 'Programs\Python'), $env:ProgramFiles)) {
+        if (-not $root -or -not (Test-Path $root)) { continue }
+        Get-ChildItem -Path $root -Directory -Filter 'Python3*' -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object {
+                $exe = Join-Path $_.FullName 'python.exe'
+                if (Test-Path $exe) { $candidates.Add((New-PythonCandidate $exe)) }
+            }
+    }
+    $scoopPython = Join-Path $env:USERPROFILE 'scoop\apps\python\current\python.exe'
+    if (Test-Path $scoopPython) { $candidates.Add((New-PythonCandidate $scoopPython)) }
+
+    foreach ($c in $candidates) {
+        if (Test-UsablePython $c) { return $c }
+        Write-Log "skipping unusable python: $(Format-Python $c)"
+    }
+    return $null
+}
+
+function Invoke-Python {
+    param([string[]]$Arguments)
+    $shown = "$(Format-Python $Python) $($Arguments -join ' ')"
+    Write-Host "    $ $shown" -ForegroundColor DarkGray
+    if ($DryRun) { return }
+    $pre = $Python.PreArgs
+    & $Python.Exe @pre @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "command failed (exit $LASTEXITCODE): $shown"
+    }
+}
+
+$Python = Find-Python
+if ($Python) {
+    Write-Log "using python: $(Format-Python $Python)"
+} else {
+    Write-Log "no usable python found (needs >= 3.10 with pip, not a virtualenv), installing one"
+    switch ($PM) {
+        # --silent + --accept-* avoids interactive prompts; --exact pins the id.
+        # Python.Python.3.12 is the LTS-ish current line; bump as needed.
+        'winget' { Invoke-Step "winget install --id Python.Python.3.12 -e --accept-package-agreements --accept-source-agreements --silent" -OkExitCodes $WingetOkExitCodes }
+        'scoop'  { Invoke-Step "scoop install python" }
+    }
+    if ($DryRun) {
+        $Python = New-PythonCandidate 'python'
+    } else {
+        $Python = Find-Python
+        if (-not $Python) {
+            Write-Warn "python was installed but could not be located."
+            Write-Warn "open a new PowerShell window and re-run this installer."
+            exit 1
+        }
+        Write-Log "using python: $(Format-Python $Python)"
+    }
+}
+
+switch ($PM) {
+    'winget' { Invoke-Step "winget install --id Google.PlatformTools -e --accept-package-agreements --accept-source-agreements --silent" -OkExitCodes $WingetOkExitCodes }
+    'scoop'  { Invoke-Step "scoop install adb" }
+}
+
 # pipx itself is not in winget/scoop reliably, so install via pip.
-Invoke-Step "python -m pip install --user --upgrade pipx"
-Invoke-Step "python -m pipx ensurepath"
-Invoke-Step "python -m pipx install --force `"los-bootstrap[wizard]`""
+Invoke-Python @('-m', 'pip', 'install', '--user', '--upgrade', 'pipx')
+Invoke-Python @('-m', 'pipx', 'ensurepath')
+Invoke-Python @('-m', 'pipx', 'install', '--force', 'los-bootstrap[wizard]')
 
 Write-Log "done."
 Write-Host ""

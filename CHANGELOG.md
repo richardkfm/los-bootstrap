@@ -6,6 +6,19 @@ and the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
 ## [Unreleased]
 
+## [0.16.4] - 2026-11-30
+
+### Fixed
+- Windows installer (`scripts/install.ps1`) picked whatever `python` came
+  first on `PATH` and failed with "No module named pip" when that was
+  another tool's virtualenv, or skipped installing Python because the
+  Microsoft Store placeholder (`WindowsApps\python.exe`) counted as
+  present. It now tries the `py` launcher, every `python` on `PATH`, and
+  the standard winget/scoop install locations, and uses the first one
+  that runs, is >= 3.10, is not a virtualenv, and has pip. If none
+  qualifies it installs Python and uses it by full path, so the
+  installer finishes in the same PowerShell window.
+
 ## [0.16.3] - 2026-11-23
 
 ### Fixed
