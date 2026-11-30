@@ -6,6 +6,16 @@ and the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
 ## [Unreleased]
 
+## [0.16.5] - 2026-11-30
+
+### Fixed
+- Windows installer (`scripts/install.ps1`): `los-bootstrap` was not
+  found right after a successful install, because `pipx ensurepath` only
+  updates the user PATH in the registry and the running PowerShell (and
+  every tab of an already-open Windows Terminal) keeps the old one. The
+  installer now adds pipx's bin directory to the current session's PATH
+  and prints where `los-bootstrap` was installed.
+
 ## [0.16.4] - 2026-11-30
 
 ### Fixed

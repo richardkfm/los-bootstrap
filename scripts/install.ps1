@@ -209,10 +209,37 @@ Invoke-Python @('-m', 'pip', 'install', '--user', '--upgrade', 'pipx')
 Invoke-Python @('-m', 'pipx', 'ensurepath')
 Invoke-Python @('-m', 'pipx', 'install', '--force', 'los-bootstrap[wizard]')
 
+# `pipx ensurepath` only updates the *user* PATH in the registry; this
+# session (and every tab of an already-running Windows Terminal) keeps the
+# old one. Add pipx's bin dir here too so the command works immediately.
+function Get-PipxBinDir {
+    $ErrorActionPreference = 'Continue'
+    $pre = $Python.PreArgs
+    try {
+        $dir = & $Python.Exe @pre -m pipx environment --value PIPX_BIN_DIR 2> $null
+        if ($LASTEXITCODE -eq 0 -and $dir) { return ([string](@($dir)[-1])).Trim() }
+    } catch {}
+    return (Join-Path $env:USERPROFILE '.local\bin')
+}
+
+$BinDir = $null
+if (-not $DryRun) {
+    $BinDir = Get-PipxBinDir
+    $onPath = ($env:Path -split ';') | Where-Object { $_.TrimEnd('\') -ieq $BinDir.TrimEnd('\') }
+    if (-not $onPath) {
+        $env:Path = "$env:Path;$BinDir"
+        Write-Log "added $BinDir to PATH for this session"
+    }
+}
+
 Write-Log "done."
 Write-Host ""
-Write-Host "    If 'los-bootstrap' isn't found yet, close this PowerShell window"
-Write-Host "    and open a new one so the updated PATH takes effect."
+if ($BinDir) {
+    Write-Host "    los-bootstrap was installed to: $BinDir"
+    Write-Host "    It works in this window now. Other windows that were already"
+    Write-Host "    open (including other Windows Terminal tabs) need a restart of"
+    Write-Host "    the terminal before they see it."
+}
 Write-Host ""
 Write-Host "    Next steps:"
 Write-Host "      los-bootstrap version"
